@@ -13,12 +13,14 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 
 use crate::resources::vault::{ResourceError, ResourceManager};
+use crate::services::SearchIndex;
 use crate::tools;
 
 /* Tools Implementation */
 #[derive(Clone)]
 struct Tools {
     vault_manager: Arc<ResourceManager>,
+    search_index: Arc<SearchIndex>,
 }
 
 #[tool_router(server_handler)]
@@ -87,13 +89,23 @@ impl Tools {
         &self,
         Parameters(args): Parameters<tools::CreateFileParams>,
     ) -> Result<String, rmcp::ErrorData> {
-        tools::create(args, self.vault_manager.vault_root())
+        let uri = args.uri.clone();
+        let result = tools::create(args, self.vault_manager.vault_root())
             .await
             .map_err(|e| rmcp::ErrorData {
                 code: rmcp::model::ErrorCode(-32602),
                 message: e.into(),
                 data: None,
-            })
+            })?;
+
+        if let Err(e) = self
+            .search_index
+            .upsert_file(self.vault_manager.vault_root(), &uri)
+        {
+            eprintln!("Warning: failed to index created file {uri}: {e}");
+        }
+
+        Ok(result)
     }
 
     #[tool(
@@ -103,13 +115,20 @@ impl Tools {
         &self,
         Parameters(args): Parameters<tools::DeleteFileParams>,
     ) -> Result<String, rmcp::ErrorData> {
-        tools::delete(args, self.vault_manager.vault_root())
+        let uri = args.uri.clone();
+        let result = tools::delete(args, self.vault_manager.vault_root())
             .await
             .map_err(|e| rmcp::ErrorData {
                 code: rmcp::model::ErrorCode(-32602),
                 message: e.into(),
                 data: None,
-            })
+            })?;
+
+        if let Err(e) = self.search_index.delete_uri(&uri) {
+            eprintln!("Warning: failed to remove deleted file {uri} from index: {e}");
+        }
+
+        Ok(result)
     }
 
     #[tool(
@@ -119,7 +138,59 @@ impl Tools {
         &self,
         Parameters(args): Parameters<tools::AppendFileParams>,
     ) -> Result<String, rmcp::ErrorData> {
-        tools::append(args, self.vault_manager.vault_root())
+        let uri = args.uri.clone();
+        let result = tools::append(args, self.vault_manager.vault_root())
+            .await
+            .map_err(|e| rmcp::ErrorData {
+                code: rmcp::model::ErrorCode(-32602),
+                message: e.into(),
+                data: None,
+            })?;
+
+        if let Err(e) = self
+            .search_index
+            .upsert_file(self.vault_manager.vault_root(), &uri)
+        {
+            eprintln!("Warning: failed to re-index appended file {uri}: {e}");
+        }
+
+        Ok(result)
+    }
+
+    #[tool(
+        description = "Edits a vault file, replacing a specific range of lines with new content. Always use the read tool to verify the exact contents of a file before and after making edits. Do not assume the file state based on previous tool calls or chat history. Uses 1-based indexing for start_line and end_line. The number of inserted lines does not need to match the number of lines removed. Use this for targeted, granular edits instead of rewriting the entire file."
+    )]
+    async fn edit_vault_file(
+        &self,
+        Parameters(args): Parameters<tools::EditFileParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let uri = args.uri.clone();
+        let result = tools::edit(args, self.vault_manager.vault_root())
+            .await
+            .map_err(|e| rmcp::ErrorData {
+                code: rmcp::model::ErrorCode(-32602),
+                message: e.into(),
+                data: None,
+            })?;
+
+        if let Err(e) = self
+            .search_index
+            .upsert_file(self.vault_manager.vault_root(), &uri)
+        {
+            eprintln!("Warning: failed to re-index edited file {uri}: {e}");
+        }
+
+        Ok(result)
+    }
+
+    #[tool(
+        description = "Performs a fast, fuzzy full-text search across all note titles and contents in the Obsidian vault. Returns a ranked list of matching vault:// URIs with relevance scores and short matching snippets (not full file contents). Use read_vault_file or read_multiple_vault_files on the returned URIs when you need the full note text."
+    )]
+    async fn search_by_content(
+        &self,
+        Parameters(args): Parameters<tools::ContentSearchParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        tools::content_search(args, &self.search_index)
             .await
             .map_err(|e| rmcp::ErrorData {
                 code: rmcp::model::ErrorCode(-32602),
@@ -128,21 +199,6 @@ impl Tools {
             })
     }
 
-    #[tool(
-        description = "Edits a vault file, replacing a specific range of lines with new content. Always use the read tool to verify the exact contents of a file before and after making edits. Do not assume the file state based on previous tool calls or chat history. Uses 1-based indexing for start_line and end_line. The number of inserted lines does not need to match the number of removed lines. Use this for targeted, granular edits instead of rewriting the entire file."
-    )]
-    async fn edit_vault_file(
-        &self,
-        Parameters(args): Parameters<tools::EditFileParams>,
-    ) -> Result<String, rmcp::ErrorData> {
-        tools::edit(args, self.vault_manager.vault_root())
-            .await
-            .map_err(|e| rmcp::ErrorData {
-                code: rmcp::model::ErrorCode(-32602),
-                message: e.into(),
-                data: None,
-            })
-    }
     #[tool(
         description = "Searches an Obsidian vault for notes matching a partial filename or regex pattern, and returns their full contents. You can optionally restrict the search to a specific sub-directory to narrow the results and save context space."
     )]
@@ -271,9 +327,11 @@ pub async fn start(config: ServerResourceConfig) -> Result<(), Box<dyn std::erro
     let transport = (stdin(), stdout());
 
     let vault_manager = Arc::new(ResourceManager::new(&config.vault_path)?);
+    let search_index = Arc::new(SearchIndex::new(vault_manager.vault_root())?);
 
     let tools = Tools {
         vault_manager: vault_manager.clone(),
+        search_index,
     };
 
     let service = Server {

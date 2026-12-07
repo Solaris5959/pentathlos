@@ -23,7 +23,7 @@ pub use notes::{
 };
 
 // Vault search tools
-pub use search::{FilenameSearchParams, filename_search};
+pub use search::{ContentSearchParams, FilenameSearchParams, content_search, filename_search};
 
 // Vault structural tools
 pub use vault::{ListFilesParams, list};

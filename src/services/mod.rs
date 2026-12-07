@@ -1,8 +1,7 @@
 // ==========================================
 // MODULES
 // ==========================================
-// pub mod file_one;
-// pub mod file_two;
+pub mod search_index;
 
 // ==========================================
 // IMPORTS
@@ -12,5 +11,4 @@
 // ==========================================
 // FLATTENED IMPORTS
 // ==========================================
-// pub use file_one::SomeImportantStruct;
-// pub use file_two::{my_function, AnotherStruct};
+pub use search_index::{SearchHit, SearchIndex, SearchIndexError};

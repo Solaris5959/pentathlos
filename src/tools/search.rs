@@ -1,9 +1,13 @@
+use crate::services::SearchIndex;
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::fs;
 use std::path::Path;
 use walkdir::WalkDir;
+
+const DEFAULT_SEARCH_LIMIT: usize = 10;
+const MAX_SEARCH_LIMIT: usize = 25;
 
 #[derive(Deserialize, JsonSchema)]
 pub struct FilenameSearchParams {
@@ -70,4 +74,54 @@ pub async fn filename_search(
     } else {
         Ok(results.join("\n"))
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ContentSearchParams {
+    #[schemars(
+        description = "The search query to match against note titles and contents. Supports fuzzy typo-tolerant matching, phrases in quotes, and boolean operators (AND, OR, -exclude)."
+    )]
+    pub query: String,
+    #[schemars(
+        description = "Optional. Maximum number of matching notes to return (default: 10, max: 25)."
+    )]
+    pub limit: Option<usize>,
+}
+
+pub async fn content_search(
+    args: ContentSearchParams,
+    search_index: &SearchIndex,
+) -> Result<String, String> {
+    if args.query.trim().is_empty() {
+        return Err("Search query cannot be empty.".to_string());
+    }
+
+    let limit = args
+        .limit
+        .unwrap_or(DEFAULT_SEARCH_LIMIT)
+        .clamp(1, MAX_SEARCH_LIMIT);
+
+    let hits = search_index
+        .search(&args.query, limit)
+        .map_err(|e| format!("Search failed: {e}"))?;
+
+    if hits.is_empty() {
+        return Ok("No matching notes found.".to_string());
+    }
+
+    let formatted: Vec<String> = hits
+        .into_iter()
+        .enumerate()
+        .map(|(idx, hit)| {
+            format!(
+                "{}. {} (score: {:.2})\n   Snippet: {}",
+                idx + 1,
+                hit.uri,
+                hit.score,
+                hit.snippet
+            )
+        })
+        .collect();
+
+    Ok(formatted.join("\n\n"))
 }
